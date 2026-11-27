@@ -2,6 +2,8 @@
 
 Shows PC stats (CPU, RAM, disk, CPU temperature) on an Arduino with an I2C character LCD. You choose what each line shows from a Windows GUI.
 
+![16x2 I2C LCD showing CPU usage and CPU temperature](docs/lcd_demo.jpg)
+
 ## 1. Arduino
 1. Wiring (Uno/Nano): GND→GND, VCC→5V, SDA→A4, SCL→A5
 2. Install the **LiquidCrystal I2C** library (by Frank de Brabander).
