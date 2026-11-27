@@ -1,0 +1,3 @@
+psutil
+pyserial
+HardwareMonitor ; sys_platform == "win32"
