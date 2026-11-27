@@ -1,6 +1,8 @@
 name: Build Windows release
 
 on:
+  release:
+    types: [published]
   push:
     tags: ["v*"]
   workflow_dispatch:
