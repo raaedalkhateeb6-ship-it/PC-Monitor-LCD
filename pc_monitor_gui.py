@@ -79,7 +79,12 @@ class LibreHWTemp:
             pass
 
 BAUD = 115200
-SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pc_monitor_settings.json")
+import sys
+
+FROZEN = getattr(sys, "frozen", False)  # True when running as the .exe
+APP_DIR = os.path.dirname(sys.executable if FROZEN else os.path.abspath(__file__))
+SETTINGS_FILE = os.path.join(APP_DIR, "pc_monitor_settings.json")
+VERSION = "1.0"
 DEG = "\xDF"  # degree sign in the LCD's character set
 
 METRICS = ["CPU", "RAM", "RAM (GB)", "Disk", "CPU Temp", "Empty"]
@@ -266,7 +271,13 @@ def make_line(metric, style, values, width):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("PC Monitor - LCD")
+        root.title(f"PC Monitor - LCD  v{VERSION}")
+        try:
+            icon = os.path.join(getattr(sys, "_MEIPASS", APP_DIR), "icon.ico")
+            if os.path.exists(icon):
+                root.iconbitmap(icon)
+        except Exception:
+            pass
         root.resizable(False, False)
         self.sensors = Sensors()
         self.sensors.start()
@@ -484,12 +495,13 @@ class App:
 
     def restart_admin(self):
         import ctypes
-        import sys
         self.save_settings()
         self.disconnect()
-        script = os.path.abspath(__file__)
-        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, f'"{script}"',
-                                                 os.path.dirname(script), 1)
+        if FROZEN:
+            exe, args = sys.executable, ""
+        else:
+            exe, args = sys.executable, f'"{os.path.abspath(__file__)}"'
+        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, args, APP_DIR, 1)
         if rc > 32:  # started OK
             self.root.destroy()
 

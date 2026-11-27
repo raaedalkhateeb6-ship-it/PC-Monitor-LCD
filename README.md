@@ -4,6 +4,11 @@ Shows PC stats (CPU, RAM, disk, CPU temperature) on an Arduino with an I2C chara
 
 ![16x2 I2C LCD showing CPU usage and CPU temperature](docs/lcd_demo.jpg)
 
+## Download (Windows)
+Get `PC-Monitor-LCD.exe` and the Arduino sketch from the [Releases page](../../releases). The exe needs no Python. It asks for Administrator rights when it starts, which are needed for the CPU temperature.
+
+To build it yourself: `pip install -r requirements.txt pyinstaller`, then run the command in `.github/workflows/release.yml`.
+
 ## 1. Arduino
 1. Wiring (Uno/Nano): GND→GND, VCC→5V, SDA→A4, SCL→A5
 2. Install the **LiquidCrystal I2C** library (by Frank de Brabander).

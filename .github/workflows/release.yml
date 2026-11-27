@@ -1,0 +1,73 @@
+name: Build Windows release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Build exe
+        run: >
+          pyinstaller --noconfirm --onefile --windowed --uac-admin
+          --name PC-Monitor-LCD
+          --icon icon.ico
+          --add-data "icon.ico;."
+          --collect-all HardwareMonitor
+          --collect-all pythonnet
+          --collect-all clr_loader
+          pc_monitor_gui.py
+
+      - name: Smoke test (imports and library load)
+        shell: python
+        run: |
+          import HardwareMonitor.Hardware as h, psutil, serial
+          print("HardwareMonitor OK", h.Computer)
+
+      - name: Package Arduino sketch
+        run: Compress-Archive -Path PC_Monitor_LCD_GUI -DestinationPath dist/PC_Monitor_LCD_GUI_Arduino.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PC-Monitor-LCD-windows
+          path: dist/*
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: PC Monitor LCD ${{ github.ref_name }}
+          files: |
+            dist/PC-Monitor-LCD.exe
+            dist/PC_Monitor_LCD_GUI_Arduino.zip
+          body: |
+            ## PC Monitor LCD ${{ github.ref_name }}
+
+            **Downloads**
+            - `PC-Monitor-LCD.exe`: the Windows app. No Python needed.
+            - `PC_Monitor_LCD_GUI_Arduino.zip`: the Arduino sketch. Upload it with the Arduino IDE (needs the "LiquidCrystal I2C" library).
+
+            **First run**
+            1. Upload the sketch to your Uno/Nano with the I2C LCD (SDA→A4, SCL→A5).
+            2. Run `PC-Monitor-LCD.exe` and click **Yes** when Windows asks for Administrator. Admin rights are needed to read the CPU temperature.
+            3. Pick the COM port and click **Connect**.
+
+            **CPU temperature**: install the PawnIO driver once with `winget install PawnIO` (or from https://pawnio.eu).
+
+            Windows SmartScreen may warn because the exe isn't signed: click **More info → Run anyway**.
