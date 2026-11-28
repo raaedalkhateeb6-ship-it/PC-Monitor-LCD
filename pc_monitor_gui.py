@@ -37,8 +37,8 @@ def is_admin():
         return False
 
 
-class LibreHWTemp:
-    """CPU temperature straight from LibreHardwareMonitorLib (same driver as the LHM app).
+class LibreHW:
+    """CPU/GPU sensors straight from LibreHardwareMonitorLib (same driver as the LHM app).
     Needs: pip install HardwareMonitor, the PawnIO driver, and Administrator rights."""
 
     def __init__(self):
@@ -48,6 +48,7 @@ class LibreHWTemp:
             from HardwareMonitor.Hardware import Computer
             c = Computer()
             c.IsCpuEnabled = True
+            c.IsGpuEnabled = True
             c.Open()
             self.computer = c
         except ImportError:
@@ -56,20 +57,33 @@ class LibreHWTemp:
             self.error = f"library error: {e}"
 
     def read(self):
+        """-> {"cpu_temp": float|None, "gpu_temp": float|None, "gpu_load": float|None}"""
+        out = {"cpu_temp": None, "gpu_temp": None, "gpu_load": None}
         if not self.computer:
-            return None
-        cands = []
+            return out
+        cpu_c, gpu_t, gpu_l = [], [], []
         for hw in self.computer.Hardware:
-            if "cpu" not in str(hw.HardwareType).lower():
+            kind = str(hw.HardwareType).lower()
+            if "cpu" not in kind and "gpu" not in kind:
                 continue
             hw.Update()
             for sub in hw.SubHardware:
                 sub.Update()
             sensors = list(hw.Sensors) + [x for sub in hw.SubHardware for x in sub.Sensors]
             for sn in sensors:
-                if str(sn.SensorType) == "Temperature" and sn.Value is not None:
-                    cands.append(("/cpu/" + str(sn.Identifier), str(sn.Name), float(sn.Value)))
-        return pick_cpu_temp(cands)
+                if sn.Value is None:
+                    continue
+                st, name, val = str(sn.SensorType), str(sn.Name), float(sn.Value)
+                if "cpu" in kind and st == "Temperature":
+                    cpu_c.append(("/cpu/" + str(sn.Identifier), name, val))
+                elif "gpu" in kind and st == "Temperature":
+                    gpu_t.append((name, val))
+                elif "gpu" in kind and st == "Load":
+                    gpu_l.append((name, val))
+        out["cpu_temp"] = pick_cpu_temp(cpu_c)
+        out["gpu_temp"] = pick_named(gpu_t, ("gpu core", "core", "gpu"))
+        out["gpu_load"] = pick_named(gpu_l, ("gpu core", "core", "d3d 3d", "gpu"))
+        return out
 
     def close(self):
         try:
@@ -78,22 +92,40 @@ class LibreHWTemp:
         except Exception:
             pass
 
+
+def pick_named(items, prefs):
+    for p in prefs:
+        for name, val in items:
+            if p in name.lower():
+                return val
+    return items[0][1] if items else None
+
+
 BAUD = 115200
 import sys
 
 FROZEN = getattr(sys, "frozen", False)  # True when running as the .exe
 APP_DIR = os.path.dirname(sys.executable if FROZEN else os.path.abspath(__file__))
 SETTINGS_FILE = os.path.join(APP_DIR, "pc_monitor_settings.json")
-VERSION = "1.0"
-DEG = "\xDF"  # degree sign in the LCD's character set
+VERSION = "1.1"
+DEG = "\xDF"    # degree sign in the LCD's character set
+DOWN = "\x06"   # custom char: down arrow
+UP = "\x07"     # custom char: up arrow
 
-METRICS = ["CPU", "RAM", "RAM (GB)", "Disk", "CPU Temp", "Empty"]
+# metrics that are a 0..100 value and can be shown as number / bar
+GAUGES = ["CPU", "RAM", "Disk", "CPU Temp", "GPU Load", "GPU Temp"]
+# metrics that are text only (style is ignored)
+TEXTS = ["CPU + Temp", "RAM (GB)", "Disk free", "Network", "Time", "Date & Time", "Uptime"]
+METRICS = GAUGES + TEXTS + ["Empty"]
+TEMPS = {"CPU Temp", "GPU Temp"}
 STYLES = ["Number + Bar", "Bar", "Number"]
 SIZES = {"16x2": (16, 2), "20x2": (20, 2), "20x4": (20, 4)}
-SHORT = {"CPU": "C", "RAM": "R", "Disk": "D", "CPU Temp": "T"}
-LONG = {"CPU": "CPU Usage", "RAM": "RAM Usage", "Disk": "Disk", "CPU Temp": "CPU Temp"}
+SHORT1 = {"CPU": "C", "RAM": "R", "Disk": "D", "CPU Temp": "T", "GPU Load": "G", "GPU Temp": "g"}
+SHORT3 = {"CPU": "CPU", "RAM": "RAM", "Disk": "DSK", "CPU Temp": "TMP", "GPU Load": "GPU", "GPU Temp": "GTp"}
+LONG = {"CPU": "CPU Usage", "RAM": "RAM Usage", "Disk": "Disk", "CPU Temp": "CPU Temp",
+        "GPU Load": "GPU Load", "GPU Temp": "GPU Temp"}
 DEFAULT_ROWS = [("CPU", "Number + Bar"), ("RAM", "Number + Bar"),
-                ("Disk", "Number + Bar"), ("CPU Temp", "Number + Bar")]
+                ("CPU Temp", "Number + Bar"), ("Network", "Number")]
 
 
 # ---------------------------------------------------------------- sensors
@@ -104,7 +136,9 @@ class Sensors(threading.Thread):
         super().__init__(daemon=True)
         self.disk = "C:\\" if platform.system() == "Windows" else "/"
         self.values = {"CPU": 0, "RAM": 0, "Disk": 0, "CPU Temp": None,
-                       "ram_used": 0.0, "ram_total": 0.0}
+                       "GPU Load": None, "GPU Temp": None,
+                       "ram_used": 0.0, "ram_total": 0.0, "disk_free": 0.0, "disk_total": 0.0,
+                       "net_down": 0.0, "net_up": 0.0, "uptime": 0}
         self.temp_source = "searching..."
         self._wmi = {}
         self._wmi_ready = False
@@ -119,25 +153,48 @@ class Sensors(threading.Thread):
             except Exception:
                 pass
         if platform.system() == "Windows" and is_admin():
-            self._lhw = LibreHWTemp()
+            self._lhw = LibreHW()
         psutil.cpu_percent(interval=None)
+        net0, t0 = psutil.net_io_counters(), time.time()
+        boot = psutil.boot_time()
         n = 0
         while True:
             cpu = psutil.cpu_percent(interval=1)  # 1 s loop timer
             mem = psutil.virtual_memory()
-            try:
-                dsk = psutil.disk_usage(self.disk).percent
-            except Exception:
-                dsk = 0
             v = dict(self.values)
-            v.update({"CPU": cpu, "RAM": mem.percent, "Disk": dsk,
+            try:
+                du = psutil.disk_usage(self.disk)
+                v.update({"Disk": du.percent, "disk_free": du.free / 1024**3,
+                          "disk_total": du.total / 1024**3})
+            except Exception:
+                pass
+            net1, t1 = psutil.net_io_counters(), time.time()
+            dt = max(t1 - t0, 0.001)
+            v["net_down"] = max(net1.bytes_recv - net0.bytes_recv, 0) / dt
+            v["net_up"] = max(net1.bytes_sent - net0.bytes_sent, 0) / dt
+            net0, t0 = net1, t1
+            v["disk_name"] = self.disk.rstrip("\\/") or "/"
+            v.update({"CPU": cpu, "RAM": mem.percent, "uptime": int(t1 - boot),
                       "ram_used": mem.used / 1024**3, "ram_total": mem.total / 1024**3})
-            if n % 2 == 0:  # temperature every 2 s
-                v["CPU Temp"] = self.read_temp()
+            if n % 2 == 0:  # temperatures every 2 s
+                v["CPU Temp"], v["GPU Temp"], v["GPU Load"] = self.read_hw()
             self.values = v
             n += 1
 
-    # --- CPU temperature: psutil (Linux) -> LibreHardwareMonitor WMI -> LHM web server
+    # --- CPU temp: psutil (Linux) -> LibreHardwareMonitorLib -> LHM WMI -> LHM web server
+    def read_hw(self):
+        gpu_t = gpu_l = None
+        if self._lhw and self._lhw.computer:
+            try:
+                r = self._lhw.read()
+                gpu_t, gpu_l = r["gpu_temp"], r["gpu_load"]
+                if r["cpu_temp"] is not None:
+                    self.temp_source = "built-in (LibreHardwareMonitorLib)"
+                    return r["cpu_temp"], gpu_t, gpu_l
+            except Exception:
+                pass
+        return self.read_temp(), gpu_t, gpu_l
+
     def read_temp(self):
         try:
             temps = psutil.sensors_temperatures()
@@ -147,15 +204,6 @@ class Sensors(threading.Thread):
                     return temps[key][0].current
         except Exception:
             pass
-
-        if self._lhw and self._lhw.computer:
-            try:
-                t = self._lhw.read()
-                if t is not None:
-                    self.temp_source = "built-in (LibreHardwareMonitorLib)"
-                    return t
-            except Exception:
-                pass
 
         if wmi and self._wmi_ready:
             for ns in ("root\\LibreHardwareMonitor", "root\\OpenHardwareMonitor"):
@@ -235,36 +283,75 @@ def bar(cells, pct):
     return out
 
 
-def make_line(metric, style, values, width):
-    if metric == "Empty":
-        return " " * width
+def rate(bps):
+    """Bytes/s -> 4-5 char text like '850K', '1.2M', '12M'."""
+    for unit, div in (("G", 1024**3), ("M", 1024**2), ("K", 1024)):
+        if bps >= div:
+            x = bps / div
+            return f"{x:.1f}{unit}" if x < 10 else f"{x:.0f}{unit}"
+    return f"{bps:.0f}B"
 
-    if metric == "RAM (GB)":
-        s = f"RAM {values['ram_used']:.1f}/{values['ram_total']:.0f}G"
-        if len(s) > width:
-            s = f"{values['ram_used']:.1f}/{values['ram_total']:.0f}GB"
-        return s[:width].ljust(width)
 
-    val = values.get(metric)
-    is_temp = metric == "CPU Temp"
-    pct = 0 if val is None else (min(val, 100) if is_temp else val)  # temp bar: 0..100 °C
+def fit(text, width, label=""):
+    """'label' left, 'text' right, padded/cut to width."""
+    if label and len(label) + 1 + len(text) <= width:
+        return label + text.rjust(width - len(label))
+    return text[:width].center(width)
 
+
+def gauge_text(metric, val):
     if val is None:
-        num_short, num_long = " N/A", " N/A"
-    elif is_temp:
-        num_short = f"{round(val):3d}{DEG}"         # " 52°"
-        num_long = f"{round(val):3d}{DEG}C"         # " 52°C"
-    else:
-        num_short = num_long = f"{round(val):3d}%"  # " 45%"
+        return " N/A", " N/A"
+    if metric in TEMPS:
+        return f"{round(val):3d}{DEG}", f"{round(val):3d}{DEG}C"
+    return f"{round(val):3d}%", f"{round(val):3d}%"
 
-    if style == "Number":
-        name = LONG[metric]
-        return (name.ljust(width - len(num_long)) + num_long)[:width]
-    if style == "Bar":
-        return SHORT[metric] + bar(width - 1, pct)
-    # Number + Bar: "C 45% " + bar
-    head = SHORT[metric] + num_short + " "
-    return head + bar(width - len(head), pct)
+
+def make_line(metric, style, values, width):
+    line = _make_line(metric, style, values, width)
+    return line[:width].ljust(width)
+
+
+def _make_line(metric, style, v, width):
+    wide = width >= 20
+    if metric == "Empty":
+        return ""
+
+    if metric in GAUGES:
+        val = v.get(metric)
+        pct = 0 if val is None else val  # temperature bar = 0..100 °C
+        short, long_ = gauge_text(metric, val)
+        label = SHORT3[metric] if wide else SHORT1[metric]
+        if style == "Number":
+            return fit(long_, width, LONG[metric])
+        if style == "Bar":
+            head = label + (" " if wide else "")
+            return head + bar(width - len(head), pct)
+        head = label + short + " "                 # "CPU 45% " / "C 45% "
+        return head + bar(width - len(head), pct)
+
+    if metric == "CPU + Temp":
+        _, t = gauge_text("CPU Temp", v.get("CPU Temp"))
+        return fit(f"{round(v['CPU']):3d}% {t}", width, "CPU")
+    if metric == "RAM (GB)":
+        return fit(f"{v['ram_used']:.1f}/{v['ram_total']:.0f}G", width, "RAM")
+    if metric == "Disk free":
+        drive = v.get("disk_name", "Disk")
+        return fit(f"{v['disk_free']:.0f}/{v['disk_total']:.0f}G free", width, drive)
+    if metric == "Network":
+        s = f"{DOWN}{rate(v['net_down']):>5} {UP}{rate(v['net_up']):>5}"
+        return fit(s, width, "Net" if wide else "")
+    if metric == "Time":
+        return fit(time.strftime("%H:%M:%S"), width, "Time")
+    if metric == "Date & Time":
+        fmt = "%a %d/%m/%Y %H:%M" if wide else "%d/%m %H:%M:%S"
+        return time.strftime(fmt).center(width)
+    if metric == "Uptime":
+        s = v["uptime"]
+        d, h, m = s // 86400, s % 86400 // 3600, s % 3600 // 60
+        txt = f"{d}d {h:02d}:{m:02d}" if d else f"{h:02d}:{m:02d}:{s % 60:02d}"
+        return fit(txt, width, "Uptime" if wide else "Up")
+    return ""
 
 
 # ---------------------------------------------------------------- GUI
@@ -333,9 +420,9 @@ class App:
         self.row_widgets = []
         for i, (mv, sv) in enumerate(self.row_vars):
             lbl = ttk.Label(f, text=f"Line {i + 1}")
-            m = ttk.Combobox(f, textvariable=mv, values=METRICS, width=10, state="readonly")
+            m = ttk.Combobox(f, textvariable=mv, values=METRICS, width=12, state="readonly")
             st = ttk.Combobox(f, textvariable=sv, values=STYLES, width=13, state="readonly")
-            m.bind("<<ComboboxSelected>>", lambda e: self.save_settings())
+            m.bind("<<ComboboxSelected>>", lambda e: self.on_metric())
             st.bind("<<ComboboxSelected>>", lambda e: self.save_settings())
             self.row_widgets.append((lbl, m, st))
 
@@ -352,6 +439,7 @@ class App:
 
         self.refresh_ports()
         self.on_size(save=False)
+        self.on_metric(save=False)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         if self.autoconnect_var.get():
             root.after(500, self.connect)
@@ -386,8 +474,16 @@ class App:
                 st.grid(row=2 + i, column=2, sticky="w", padx=6, pady=3)
             else:
                 lbl.grid_remove(); m.grid_remove(); st.grid_remove()
-        self.cw, self.ch = 20, 32
+        self.cw, self.ch = (20, 32) if cols <= 16 else (18, 30)
         self.canvas.config(width=cols * self.cw + 12, height=rows * self.ch + 12)
+        self._size_sent = 0  # tell the Arduino the new size
+        if save:
+            self.save_settings()
+
+    def on_metric(self, save=True):
+        # style only matters for gauge metrics (CPU, RAM, temps...)
+        for (mv, sv), (lbl, m, st) in zip(self.row_vars, self.row_widgets):
+            st.config(state="readonly" if mv.get() in GAUGES else "disabled")
         if save:
             self.save_settings()
 
@@ -420,6 +516,8 @@ class App:
         try:
             self.ser = serial.Serial(port, BAUD, timeout=0, write_timeout=1)
             self.ready_at = time.time() + 2  # Arduino resets when the port opens
+            self._size_sent = 0
+            self._need_bl = True
             self.conn_btn.config(text="Disconnect")
             self.set_status(f"Connected to {port}", "green")
             self.save_settings()
@@ -460,6 +558,9 @@ class App:
         self.lines = [make_line(self.row_vars[i][0].get(), self.row_vars[i][1].get(), vals, cols)
                       for i in range(rows)]
         if self.ser and time.time() >= self.ready_at:
+            if time.time() - getattr(self, "_size_sent", 0) > 10:  # resend size every 10 s
+                self.send(f"S:{cols},{rows}\n")
+                self._size_sent = time.time()
             if getattr(self, "_need_bl", True):
                 self.send(f"B:{1 if self.backlight_var.get() else 0}\n")
                 self._need_bl = False
@@ -489,9 +590,9 @@ class App:
                     w = (self.cw - 4) * o / 5
                     c.create_rectangle(x + 2, y + 4, x + 2 + w, y + self.ch - 4, outline="", fill=on)
                 else:
-                    shown = "°" if ch == DEG else ch
+                    shown = {DEG: "°", DOWN: "↓", UP: "↑"}.get(ch, ch)
                     c.create_text(x + self.cw / 2, y + self.ch / 2, text=shown, fill=on,
-                                  font=("Consolas", 14, "bold"))
+                                  font=("Consolas", 14 if self.cw >= 20 else 13, "bold"))
 
     def restart_admin(self):
         import ctypes

@@ -1,0 +1,25 @@
+name: Compile Arduino sketches
+
+on:
+  push:
+    paths: ["**.ino", ".github/workflows/arduino.yml"]
+  workflow_dispatch:
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        board: ["arduino:avr:uno", "arduino:avr:nano"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/compile-sketches@v1
+        with:
+          fqbn: ${{ matrix.board }}
+          libraries: |
+            - name: LiquidCrystal I2C
+          sketch-paths: |
+            - PC_Monitor_LCD_GUI
+            - examples/PC_CPU_Bar_LCD
+            - examples/PC_CPU_RAM_Bar_LCD
+            - examples/PC_Monitor_LCD
