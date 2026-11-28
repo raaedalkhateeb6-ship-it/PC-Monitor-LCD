@@ -42,9 +42,11 @@ jobs:
           arduino-cli core update-index
           arduino-cli core install arduino:avr
           arduino-cli lib install "LiquidCrystal I2C" "micro-ecc"
-          arduino-cli compile -b arduino:avr:uno --output-dir build pro/firmware/PC_Monitor_LCD_Pro
+          arduino-cli compile -b arduino:avr:uno --output-dir build_uno pro/firmware/PC_Monitor_LCD_Pro
+          arduino-cli compile -b arduino:avr:mega:cpu=atmega2560 --output-dir build_mega pro/firmware/PC_Monitor_LCD_Pro
           mkdir -p pro/resources/avrdude
-          cp build/PC_Monitor_LCD_Pro.ino.hex pro/resources/firmware.hex
+          cp build_uno/PC_Monitor_LCD_Pro.ino.hex pro/resources/firmware_uno.hex
+          cp build_mega/PC_Monitor_LCD_Pro.ino.hex pro/resources/firmware_mega.hex
           cp pro/public_key.txt pro/resources/public_key.txt
 
       - name: Get avrdude for Windows
@@ -64,16 +66,17 @@ jobs:
           import sys, os
           sys.path.insert(0, "pro")
           import license_core as L
-          hx = open("pro/resources/firmware.hex").read()
-          empty = L.patch_hex(hx, L.slot_bytes(None))
-          print("empty slot patch: OK, same as built:", empty.split() == hx.split())
           vk = L.load_public_key(open("pro/public_key.txt").read())
-          if os.path.exists("dist/TEST_private_key.pem"):
-              sk = L.load_private_key(open("dist/TEST_private_key.pem").read())
-              lic = L.decode_license(L.make_license(sk, bytes.fromhex("0123456789ABCDEF"), "Test Customer"))
-              assert L.verify_license(vk, lic)
-              L.patch_hex(hx, L.slot_bytes(lic))
-              print("license patch: OK")
+          for fw in ("firmware_uno.hex", "firmware_mega.hex"):
+              hx = open("pro/resources/" + fw).read()
+              empty = L.patch_hex(hx, L.slot_bytes(None))
+              print(fw, "empty slot patch OK, same as built:", empty.split() == hx.split())
+              if os.path.exists("dist/TEST_private_key.pem"):
+                  sk = L.load_private_key(open("dist/TEST_private_key.pem").read())
+                  lic = L.decode_license(L.make_license(sk, bytes.fromhex("0123456789ABCDEF"), "Test Customer"))
+                  assert L.verify_license(vk, lic)
+                  L.patch_hex(hx, L.slot_bytes(lic))
+                  print(fw, "license patch OK")
 
       - name: Build dashboard exe
         run: >
@@ -104,7 +107,8 @@ jobs:
         run: |
           mkdir -p out/customer out/private
           cp dist/PC-Monitor-LCD-Pro.exe out/customer/
-          cp pro/resources/firmware.hex out/customer/PC_Monitor_LCD_Pro_unactivated.hex
+          cp pro/resources/firmware_uno.hex out/customer/PC_Monitor_LCD_Pro_Uno_unactivated.hex
+          cp pro/resources/firmware_mega.hex out/customer/PC_Monitor_LCD_Pro_Mega_unactivated.hex
           cp dist/PCM-License-Generator.exe out/private/
           if [ "$TEST_BUILD" = "1" ]; then cp dist/TEST_private_key.pem out/private/; fi
           ls -la out/*

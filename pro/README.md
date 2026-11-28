@@ -43,6 +43,12 @@ If `pro/public_key.txt` is missing, the build uses a throw-away **TEST** key and
 
 Never commit `private_key.pem`. The `.gitignore` already excludes it.
 
+## Supported boards
+- **Uno / Nano** (ATmega328P): SDA→A4, SCL→A5
+- **Mega 2560** (ATmega2560): SDA→20, SCL→21
+
+With **Board** set to Auto, the dashboard tries Uno/Nano, then old-bootloader Nano, then Mega. Once the Pro firmware is on the board, it reports its type, so updates go straight to the right setting. You can also pick the board yourself.
+
 ## Arduino libraries (to compile in the Arduino IDE)
 - **LiquidCrystal I2C** by Frank de Brabander
 - **micro-ecc** by Kenneth MacKay

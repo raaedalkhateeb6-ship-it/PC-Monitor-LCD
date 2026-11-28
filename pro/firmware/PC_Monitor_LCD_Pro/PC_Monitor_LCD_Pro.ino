@@ -10,13 +10,14 @@
       Without a valid license for THIS chip it only shows "NOT ACTIVATED" and its ID.
 
   Serial (115200 baud), one command per line:
-      I?                    -> reply "PCM:ID=<16 hex>;LIC=0|1;NAME=<name>;FW=2.0"
+      I?                    -> reply "PCM:ID=<16 hex>;LIC=0|1;NAME=<name>;FW=2.0;BRD=UNO|MEGA"
       0:<text> .. 3:<text>  -> LCD line 0..3            (only when licensed)
       S:<cols>,<rows>       -> LCD size, e.g. S:20,4    (saved in EEPROM)
       B:1 / B:0             -> backlight on / off
 
   Libraries: "LiquidCrystal I2C" (Frank de Brabander), "micro-ecc" (Kenneth MacKay)
-  Wiring (Uno/Nano): GND->GND, VCC->5V, SDA->A4, SCL->A5
+  Boards: Uno, Nano (ATmega328P) and Mega 2560 (ATmega2560)
+  Wiring: GND->GND, VCC->5V, SDA->A4 / SCL->A5 (Uno, Nano)  or  SDA->20 / SCL->21 (Mega)
 */
 
 #include <Wire.h>
@@ -28,6 +29,11 @@
 #include "pubkey.h"
 
 #define FW_VERSION  "2.0"
+#if defined(__AVR_ATmega2560__)
+#define BOARD_NAME "MEGA"
+#else
+#define BOARD_NAME "UNO"
+#endif
 #define TIMEOUT_MS  4000
 #define EE_SIZE_MAGIC 0xA7       // EEPROM 0..2  : LCD size
 #define EE_ID_MAGIC   0x5A       // EEPROM 16..24: random ID for chips without a serial
@@ -119,7 +125,7 @@ void sendStatus() {
   Serial.print(licensed ? 1 : 0);
   Serial.print(F(";NAME="));
   Serial.print(licensed ? licName : "");
-  Serial.print(F(";FW=" FW_VERSION "\n"));
+  Serial.print(F(";FW=" FW_VERSION ";BRD=" BOARD_NAME "\n"));
 }
 
 // ------------------------------------------------------------ LCD
@@ -159,7 +165,7 @@ uint8_t findLcdAddress() {
 void showNotActivated() {
   lcd->clear();
   centerText(0, "NOT ACTIVATED");
-  lcd->setCursor(cols == 20 ? 0 : 0, 1);
+  lcd->setCursor(0, 1);
   if (cols >= 20) { lcd->print(F("ID ")); printId(*lcd, false); }
   else printId(*lcd, false);
   if (rows >= 4) {

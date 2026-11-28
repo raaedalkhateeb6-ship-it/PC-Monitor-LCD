@@ -10,7 +10,7 @@ Same display features as pc_monitor_gui.py, plus:
 
 Run from source:  python pc_monitor_pro.py
   needs: pip install psutil pyserial ecdsa HardwareMonitor
-  and resources/firmware.hex + resources/avrdude/ (the GitHub build adds these)
+  and resources/firmware_uno.hex, firmware_mega.hex + resources/avrdude/ (the GitHub build adds these)
 """
 import os
 import subprocess
@@ -33,9 +33,14 @@ FROZEN = getattr(sys, "frozen", False)
 APP_DIR = os.path.dirname(sys.executable if FROZEN else os.path.abspath(__file__))
 RES_DIR = os.path.join(getattr(sys, "_MEIPASS", HERE), "resources")
 LICENSE_FILE = os.path.join(APP_DIR, "license.lic")
-BOARDS = {"Auto": [115200, 57600],
-          "Uno / Nano (new bootloader)": [115200],
-          "Nano (old bootloader)": [57600]}
+# (name, avrdude part, avrdude programmer, baud, firmware file)
+UNO = ("Uno / Nano", "atmega328p", "arduino", 115200, "firmware_uno.hex")
+NANO_OLD = ("Nano (old bootloader)", "atmega328p", "arduino", 57600, "firmware_uno.hex")
+MEGA = ("Mega 2560", "atmega2560", "wiring", 115200, "firmware_mega.hex")
+BOARDS = {"Auto": [UNO, NANO_OLD, MEGA],
+          "Arduino Mega 2560": [MEGA],
+          "Uno / Nano (new bootloader)": [UNO],
+          "Nano (old bootloader)": [NANO_OLD]}
 
 base.VERSION = VERSION
 base.SETTINGS_FILE = os.path.join(APP_DIR, "pc_monitor_pro_settings.json")
@@ -93,6 +98,8 @@ class ProApp(base.App):
         self.fw_btn.pack(side="left", padx=(0, 12))
         ttk.Label(bf, text="Board").pack(side="left")
         cb = ttk.Combobox(bf, textvariable=self.board_var, values=list(BOARDS), width=26, state="readonly")
+        if self.board_var.get() not in BOARDS:
+            self.board_var.set("Auto")
         cb.pack(side="left", padx=6)
         cb.bind("<<ComboboxSelected>>", lambda e: self.save_settings())
 
@@ -316,50 +323,69 @@ class ProApp(base.App):
             self.program(lic)
 
     # ------------------------------------------------------------ programming (avrdude)
+    def board_order(self, port):
+        order = list(BOARDS.get(self.board_var.get(), BOARDS["Auto"]))
+        if self.board_var.get() == "Auto":
+            hint = ""
+            if self.dev:                                   # Pro firmware already says what it is
+                hint = self.dev.get("BRD", "")
+            else:
+                try:
+                    for p in base.serial.tools.list_ports.comports():
+                        if p.device == port:
+                            hint = "MEGA" if ("mega" in (p.description or "").lower()
+                                              or p.pid in (0x0010, 0x0042)) else ""
+                except Exception:
+                    pass
+            if hint == "MEGA":
+                order.sort(key=lambda b: b is not MEGA)
+        return order
+
     def program(self, lic):
         port = self.port_var.get().split(" - ")[0].strip()
         avrdude = res("avrdude", "avrdude.exe" if os.name == "nt" else "avrdude")
         conf = res("avrdude", "avrdude.conf")
-        hex_path = res("firmware.hex")
         if not port:
             messagebox.showerror("Program", "Choose the Arduino's COM port first.")
             return
-        for p in (avrdude, hex_path):
-            if not os.path.exists(p):
-                messagebox.showerror("Program", f"Missing file:\n{p}")
-                return
-        try:
-            with open(hex_path, encoding="ascii") as fh:
-                patched = L.patch_hex(fh.read(), L.slot_bytes(lic))
-        except L.LicenseError as e:
-            messagebox.showerror("Program", str(e))
+        if not os.path.exists(avrdude):
+            messagebox.showerror("Program", f"Missing file:\n{avrdude}")
             return
-        tmp = os.path.join(tempfile.gettempdir(), "pcm_pro_firmware.hex")
-        with open(tmp, "w", encoding="ascii") as fh:
-            fh.write(patched)
+        jobs = []
+        for name, part, prog, baud, fw in self.board_order(port):
+            try:
+                with open(res(fw), encoding="ascii") as fh:
+                    patched = L.patch_hex(fh.read(), L.slot_bytes(lic))
+            except (OSError, L.LicenseError) as e:
+                messagebox.showerror("Program", f"Firmware for {name}: {e}")
+                return
+            tmp = os.path.join(tempfile.gettempdir(), f"pcm_pro_{part}.hex")
+            with open(tmp, "w", encoding="ascii") as fh:
+                fh.write(patched)
+            jobs.append((name, part, prog, baud, tmp))
 
         self.disconnect("Programming...")
         self.flashing = True
         self.flash_result = None
-        bauds = BOARDS.get(self.board_var.get(), BOARDS["Auto"])
 
         def work():
             log = []
             ok = False
-            for baud in bauds:
-                cmd = [avrdude, "-p", "atmega328p", "-c", "arduino", "-P", port, "-b", str(baud),
+            for name, part, prog, baud, tmp in jobs:
+                cmd = [avrdude, "-p", part, "-c", prog, "-P", port, "-b", str(baud),
                        "-D", "-U", f"flash:w:{tmp}:i"]
                 if os.path.exists(conf):
                     cmd[1:1] = ["-C", conf]
                 try:
                     flags = 0x08000000 if os.name == "nt" else 0      # CREATE_NO_WINDOW
-                    r = subprocess.run(cmd, capture_output=True, text=True, timeout=90, creationflags=flags)
-                    log.append(f"--- {baud} baud ---\n{r.stdout}{r.stderr}")
+                    r = subprocess.run(cmd, capture_output=True, text=True, timeout=120, creationflags=flags)
+                    log.append(f"--- {name}: {part}, {prog}, {baud} baud ---\n{r.stdout}{r.stderr}")
                     if r.returncode == 0:
                         ok = True
+                        log.append(f"Programmed as {name}.")
                         break
                 except Exception as e:
-                    log.append(f"--- {baud} baud ---\n{e}")
+                    log.append(f"--- {name} ---\n{e}")
             self.flash_result = (ok, "\n".join(log))
 
         threading.Thread(target=work, daemon=True).start()
