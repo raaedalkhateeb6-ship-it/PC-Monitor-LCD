@@ -1,3 +1,10 @@
 __pycache__/
 *.pyc
 pc_monitor_settings.json
+# Pro version: secrets and generated files
+private_key.pem
+*private_key*.pem
+licenses_issued.csv
+license.lic
+*.lic
+pro/resources/

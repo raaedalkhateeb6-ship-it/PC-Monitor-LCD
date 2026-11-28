@@ -1,0 +1,120 @@
+name: Build Pro (licensed) version
+
+on:
+  push:
+    paths: ["pro/**", "pc_monitor_gui.py", ".github/workflows/pro.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python packages
+        run: |
+          python -m pip install --upgrade pip
+          pip install psutil pyserial HardwareMonitor ecdsa pyinstaller
+
+      - name: Public key (real key from pro/public_key.txt, or a TEST key)
+        shell: bash
+        run: |
+          if [ -f pro/public_key.txt ]; then
+            echo "Using pro/public_key.txt"
+            echo "TEST_BUILD=0" >> $GITHUB_ENV
+          else
+            echo "::warning::pro/public_key.txt missing - building with a throw-away TEST key"
+            mkdir -p dist
+            python -c "import sys; sys.path.insert(0,'pro'); import license_core as L; sk=L.new_private_key(); open('dist/TEST_private_key.pem','w').write(sk.to_pem().decode()); open('pro/public_key.txt','w').write(L.public_key_hex(sk))"
+            echo "TEST_BUILD=1" >> $GITHUB_ENV
+          fi
+          python pro/tools/make_pubkey_h.py
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Compile firmware
+        shell: bash
+        run: |
+          arduino-cli core update-index
+          arduino-cli core install arduino:avr
+          arduino-cli lib install "LiquidCrystal I2C" "micro-ecc"
+          arduino-cli compile -b arduino:avr:uno --output-dir build pro/firmware/PC_Monitor_LCD_Pro
+          mkdir -p pro/resources/avrdude
+          cp build/PC_Monitor_LCD_Pro.ino.hex pro/resources/firmware.hex
+          cp pro/public_key.txt pro/resources/public_key.txt
+
+      - name: Get avrdude for Windows
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download -R avrdudes/avrdude --pattern "*windows-x64.zip" -D avr
+          cd avr && unzip -q *.zip && cd ..
+          cp "$(find avr -name avrdude.exe | head -1)" pro/resources/avrdude/
+          cp "$(find avr -name avrdude.conf | head -1)" pro/resources/avrdude/
+          pro/resources/avrdude/avrdude.exe -? 2>&1 | head -3 || true
+
+      - name: Self-test (license round trip on the real firmware image)
+        shell: python
+        run: |
+          import sys, os
+          sys.path.insert(0, "pro")
+          import license_core as L
+          hx = open("pro/resources/firmware.hex").read()
+          empty = L.patch_hex(hx, L.slot_bytes(None))
+          print("empty slot patch: OK, same as built:", empty.split() == hx.split())
+          vk = L.load_public_key(open("pro/public_key.txt").read())
+          if os.path.exists("dist/TEST_private_key.pem"):
+              sk = L.load_private_key(open("dist/TEST_private_key.pem").read())
+              lic = L.decode_license(L.make_license(sk, bytes.fromhex("0123456789ABCDEF"), "Test Customer"))
+              assert L.verify_license(vk, lic)
+              L.patch_hex(hx, L.slot_bytes(lic))
+              print("license patch: OK")
+
+      - name: Build dashboard exe
+        run: >
+          pyinstaller --noconfirm --onefile --windowed --uac-admin
+          --name PC-Monitor-LCD-Pro
+          --icon icon.ico
+          --add-data "icon.ico;."
+          --add-data "pro/resources;resources"
+          --paths . --paths pro
+          --hidden-import ecdsa
+          --collect-all HardwareMonitor
+          --collect-all pythonnet
+          --collect-all clr_loader
+          pro/pc_monitor_pro.py
+
+      - name: Build License Generator exe
+        run: >
+          pyinstaller --noconfirm --onefile --windowed
+          --name PCM-License-Generator
+          --icon icon.ico
+          --add-data "icon.ico;."
+          --paths pro
+          --hidden-import ecdsa
+          pro/license_generator.py
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p out/customer out/private
+          cp dist/PC-Monitor-LCD-Pro.exe out/customer/
+          cp pro/resources/firmware.hex out/customer/PC_Monitor_LCD_Pro_unactivated.hex
+          cp dist/PCM-License-Generator.exe out/private/
+          if [ "$TEST_BUILD" = "1" ]; then cp dist/TEST_private_key.pem out/private/; fi
+          ls -la out/*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PC-Monitor-LCD-Pro-customer${{ env.TEST_BUILD == '1' && '-TEST-KEY' || '' }}
+          path: out/customer/*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PCM-License-Generator-KEEP-PRIVATE${{ env.TEST_BUILD == '1' && '-TEST-KEY' || '' }}
+          path: out/private/*
